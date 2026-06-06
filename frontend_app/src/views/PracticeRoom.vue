@@ -1,0 +1,676 @@
+<template>
+  <div class="practice-view">
+    <section class="room-header">
+      <div>
+        <p class="eyebrow">实时练习</p>
+        <h1>{{ chatStore.currentScenario.title }} · {{ chatStore.currentScenario.subtitle }}</h1>
+        <span>{{ chatStore.currentScenario.target }}</span>
+      </div>
+
+      <div class="header-actions">
+        <div class="connection-pill" :class="wsStatus">
+          <span class="dot"></span>
+          <strong>{{ connectionText }}</strong>
+          <small v-if="latency">{{ latency }} ms</small>
+        </div>
+        <RouterLink class="button secondary" to="/summary">
+          <ChartNoAxesColumnIncreasing :size="18" />
+          <span>结束并总结</span>
+        </RouterLink>
+      </div>
+    </section>
+
+    <section class="practice-layout">
+      <div class="conversation-panel panel">
+        <div class="message-list" ref="messagesContainer">
+          <article
+            v-for="message in visibleMessages"
+            :key="message.id"
+            class="message-row"
+            :class="message.role"
+          >
+            <div class="avatar">
+              <component :is="message.role === 'user' ? UserRound : Bot" :size="18" />
+            </div>
+            <div class="message-bubble">
+              <p>{{ message.content }}</p>
+              <span>{{ message.time }}</span>
+            </div>
+          </article>
+        </div>
+
+        <div class="draft-bar" v-if="chatStore.transcriptDraft">
+          <Languages :size="17" />
+          <span>{{ chatStore.transcriptDraft }}</span>
+        </div>
+
+        <div class="control-panel">
+          <AudioVisualizer :bars="waveform" :active="isRecording" />
+
+          <div class="control-row">
+            <button
+              class="record-button"
+              :class="{ active: isRecording }"
+              :disabled="!isConnected"
+              type="button"
+              title="按住说话"
+              @mousedown="startSpeaking"
+              @mouseup="stopSpeaking"
+              @mouseleave="stopSpeaking"
+              @touchstart.prevent="startSpeaking"
+              @touchend.prevent="stopSpeaking"
+            >
+              <Mic v-if="!isRecording" :size="26" />
+              <Square v-else :size="24" />
+            </button>
+
+            <div class="control-copy">
+              <strong>{{ isRecording ? '正在录音，说完后松开' : '按住麦克风开始说话' }}</strong>
+              <span>{{ controlHint }}</span>
+            </div>
+
+            <button
+              class="icon-button"
+              type="button"
+              title="重新连接"
+              @click="reconnect"
+            >
+              <RefreshCw :size="19" />
+            </button>
+          </div>
+
+          <p v-if="audioError || wsError" class="error-line">
+            {{ audioError || wsError }}
+          </p>
+        </div>
+      </div>
+
+      <aside class="side-stack">
+        <ErrorCorrection :corrections="chatStore.corrections" />
+
+        <section class="panel pronunciation-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">发音评测</p>
+              <h2>本轮指标</h2>
+            </div>
+            <Volume2 :size="22" />
+          </div>
+
+          <div class="score-list">
+            <div v-for="item in scoreItems" :key="item.key" class="score-row">
+              <span>{{ item.label }}</span>
+              <div class="score-track">
+                <i :style="{ width: `${item.value}%` }"></i>
+              </div>
+              <strong>{{ item.value }}</strong>
+            </div>
+          </div>
+
+          <div class="note-list">
+            <article v-for="note in chatStore.pronunciationNotes" :key="note.label">
+              <span>{{ note.label }}</span>
+              <p>{{ note.value }}</p>
+            </article>
+          </div>
+        </section>
+      </aside>
+    </section>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import {
+  Bot,
+  ChartNoAxesColumnIncreasing,
+  Languages,
+  Mic,
+  RefreshCw,
+  Square,
+  UserRound,
+  Volume2
+} from 'lucide-vue-next'
+import AudioVisualizer from '@/components/AudioVisualizer.vue'
+import ErrorCorrection from '@/components/ErrorCorrection.vue'
+import { useAudioRecord } from '@/hooks/useAudioRecord'
+import { useWebSocket } from '@/hooks/useWebSocket'
+import { useChatStore } from '@/stores/chatStore'
+
+const chatStore = useChatStore()
+const messagesContainer = ref(null)
+const audioQueue = []
+let isPlaying = false
+
+const wsBaseUrl = import.meta.env.VITE_WS_BASE_URL ?? 'ws://127.0.0.1:8000'
+
+const visibleMessages = computed(() => chatStore.messages.filter((item) => item.role !== 'system'))
+
+const scoreItems = computed(() => [
+  { key: 'pronunciation', label: '发音准确', value: chatStore.scores.pronunciation },
+  { key: 'fluency', label: '流利程度', value: chatStore.scores.fluency },
+  { key: 'grammar', label: '语法表达', value: chatStore.scores.grammar },
+  { key: 'interaction', label: '互动自然', value: chatStore.scores.interaction }
+])
+
+const scrollToBottom = async () => {
+  await nextTick()
+  if (messagesContainer.value) {
+    messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
+  }
+}
+
+const playNextAudio = async () => {
+  if (audioQueue.length === 0 || isPlaying) return
+  isPlaying = true
+
+  const arrayBuffer = audioQueue.shift()
+  const blob = new Blob([arrayBuffer], { type: 'audio/mpeg' })
+  const url = URL.createObjectURL(blob)
+  const audio = new Audio(url)
+
+  const cleanup = () => {
+    URL.revokeObjectURL(url)
+    isPlaying = false
+    playNextAudio()
+  }
+
+  audio.onended = cleanup
+  audio.onerror = cleanup
+
+  try {
+    await audio.play()
+  } catch {
+    cleanup()
+  }
+}
+
+const handleTextMessage = (data) => {
+  let payload
+  try {
+    payload = JSON.parse(data)
+  } catch {
+    chatStore.appendAssistantStream(data)
+    scrollToBottom()
+    return
+  }
+
+  if (payload.type === 'asr_temp') {
+    chatStore.setTranscriptDraft(payload.text ?? '')
+    return
+  }
+
+  if (payload.type === 'asr_final') {
+    chatStore.setTranscriptDraft('')
+    chatStore.replaceLastPendingUserMessage(payload.text ?? '已完成语音输入')
+    scrollToBottom()
+    return
+  }
+
+  if (payload.type === 'llm_text_chunk') {
+    chatStore.appendAssistantStream(payload.text ?? '')
+    scrollToBottom()
+    return
+  }
+
+  if (payload.type === 'llm_done') {
+    chatStore.finishAssistantStream()
+    return
+  }
+
+  if (payload.type === 'assistant_text') {
+    chatStore.finishAssistantStream()
+    chatStore.addMessage('assistant', payload.text ?? '')
+    scrollToBottom()
+    return
+  }
+
+  if (payload.type === 'correction') {
+    chatStore.addCorrection(payload)
+    return
+  }
+
+  if (payload.type === 'pronunciation_score' || payload.type === 'scores') {
+    chatStore.updateScores(payload.scores ?? payload)
+  }
+}
+
+const {
+  status: wsStatus,
+  error: wsError,
+  latency,
+  isConnected,
+  connect,
+  disconnect,
+  sendJson,
+  sendBinary
+} = useWebSocket(
+  () => `${wsBaseUrl}/ws/practice/${chatStore.currentSessionId}`,
+  {
+    onOpen: () => {
+      sendJson({
+        action: 'start_session',
+        scenario: chatStore.currentScenario.id,
+        prompt: chatStore.currentScenario.prompt
+      })
+    },
+    onMessage: (event) => {
+      if (event.data instanceof ArrayBuffer) {
+        audioQueue.push(event.data)
+        playNextAudio()
+      } else if (typeof event.data === 'string') {
+        handleTextMessage(event.data)
+      }
+    }
+  }
+)
+
+const { isRecording, error: audioError, waveform, start, stop } = useAudioRecord((pcmBuffer) => {
+  sendBinary(pcmBuffer)
+})
+
+const connectionText = computed(() => {
+  const map = {
+    idle: '未连接',
+    connecting: '连接中',
+    connected: '已连接',
+    reconnecting: '重连中',
+    error: '连接异常',
+    closed: '已关闭'
+  }
+  return map[wsStatus.value] ?? '未知状态'
+})
+
+const controlHint = computed(() => {
+  if (!isConnected.value) return '请先确认后端服务运行在 127.0.0.1:8000'
+  if (isRecording.value) return '音频会以 16k PCM 分片流式发送'
+  return '主轨对话和副轨纠错会分别展示'
+})
+
+const startSpeaking = async () => {
+  if (!isConnected.value || isRecording.value) return
+  const ok = await start()
+  if (!ok) return
+
+  chatStore.setTranscriptDraft('')
+  sendJson({ action: 'start_speaking' })
+}
+
+const stopSpeaking = () => {
+  if (!isRecording.value) return
+  stop()
+  sendJson({ action: 'stop_speaking' })
+  chatStore.addMessage('user', '正在识别语音...', { pending: true })
+  scrollToBottom()
+}
+
+const reconnect = () => {
+  disconnect()
+  window.setTimeout(connect, 100)
+}
+
+onMounted(() => {
+  chatStore.ensureSession()
+  connect()
+  scrollToBottom()
+})
+
+onUnmounted(() => {
+  stop()
+  disconnect()
+})
+</script>
+
+<style scoped>
+.practice-view {
+  display: grid;
+  gap: 18px;
+  min-height: calc(100vh - 106px);
+}
+
+.room-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.eyebrow {
+  margin: 0 0 5px;
+  color: var(--accent);
+  font-size: 0.76rem;
+  font-weight: 850;
+}
+
+.room-header h1 {
+  margin: 0;
+  font-size: clamp(1.55rem, 2.7vw, 2.25rem);
+  letter-spacing: 0;
+}
+
+.room-header span {
+  display: block;
+  margin-top: 7px;
+  color: var(--muted);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.connection-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 42px;
+  gap: 8px;
+  padding: 0 12px;
+  color: var(--muted);
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.86rem;
+}
+
+.connection-pill small {
+  color: var(--muted);
+}
+
+.connection-pill .dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #9aa7b7;
+}
+
+.connection-pill.connected {
+  color: var(--green);
+  border-color: #9fd8bf;
+}
+
+.connection-pill.connected .dot {
+  background: var(--green);
+}
+
+.connection-pill.error,
+.connection-pill.reconnecting {
+  color: var(--red);
+  border-color: #efb1b1;
+}
+
+.connection-pill.error .dot,
+.connection-pill.reconnecting .dot {
+  background: var(--red);
+}
+
+.practice-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(340px, 420px);
+  gap: 18px;
+  min-height: 0;
+}
+
+.conversation-panel {
+  display: grid;
+  grid-template-rows: minmax(360px, 1fr) auto auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.message-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 20px;
+  overflow-y: auto;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(247, 250, 252, 0.94)),
+    var(--surface-soft);
+}
+
+.message-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 10px;
+  max-width: 78%;
+}
+
+.message-row.user {
+  align-self: flex-end;
+  grid-template-columns: minmax(0, 1fr) 38px;
+}
+
+.message-row.user .avatar {
+  grid-column: 2;
+  grid-row: 1;
+  color: #ffffff;
+  background: var(--primary);
+}
+
+.message-row.user .message-bubble {
+  grid-column: 1;
+  grid-row: 1;
+  color: #ffffff;
+  background: var(--primary);
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  color: var(--primary);
+  background: #e3f2f5;
+  border-radius: 8px;
+}
+
+.message-bubble {
+  min-width: 0;
+  padding: 12px 14px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 18px rgba(23, 44, 70, 0.06);
+}
+
+.message-bubble p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.62;
+}
+
+.message-bubble span {
+  display: block;
+  margin-top: 8px;
+  color: inherit;
+  font-size: 0.72rem;
+  opacity: 0.68;
+}
+
+.draft-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  color: var(--primary-strong);
+  background: #e7f2f5;
+  border-top: 1px solid var(--line);
+}
+
+.draft-bar span {
+  overflow-wrap: anywhere;
+}
+
+.control-panel {
+  padding: 14px 18px 18px;
+  background: #ffffff;
+  border-top: 1px solid var(--line);
+}
+
+.control-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+}
+
+.record-button {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  color: #ffffff;
+  background: var(--primary);
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: 0 14px 24px rgba(23, 107, 135, 0.28);
+}
+
+.record-button.active {
+  background: var(--red);
+}
+
+.record-button:disabled {
+  background: #aeb8c5;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.control-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.control-copy strong {
+  overflow-wrap: anywhere;
+}
+
+.control-copy span {
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.error-line {
+  margin: 10px 0 0;
+  color: var(--red);
+  font-weight: 700;
+}
+
+.side-stack {
+  display: grid;
+  grid-template-rows: minmax(320px, 1fr) auto;
+  gap: 18px;
+  min-height: 0;
+}
+
+.pronunciation-panel {
+  padding: 18px;
+}
+
+.panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.panel-heading h2 {
+  margin: 0;
+  font-size: 1.08rem;
+}
+
+.score-list {
+  display: grid;
+  gap: 12px;
+}
+
+.score-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 10px;
+}
+
+.score-row span {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 850;
+}
+
+.score-row strong {
+  text-align: right;
+}
+
+.score-track {
+  height: 9px;
+  overflow: hidden;
+  background: #e4ebf3;
+  border-radius: 999px;
+}
+
+.score-track i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  border-radius: inherit;
+}
+
+.note-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.note-list article {
+  padding: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.note-list span {
+  font-weight: 850;
+}
+
+.note-list p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+@media (max-width: 1080px) {
+  .practice-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .side-stack {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .room-header,
+  .header-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .message-row,
+  .message-row.user {
+    max-width: 100%;
+  }
+
+  .control-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .control-row .icon-button {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+}
+</style>
