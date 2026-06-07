@@ -79,8 +79,8 @@
             </button>
           </div>
 
-          <p v-if="audioError || wsError" class="error-line">
-            {{ audioError || wsError }}
+          <p v-if="audioError || wsError || ttsError" class="error-line">
+            {{ audioError || wsError || ttsError }}
           </p>
         </div>
       </div>
@@ -116,6 +116,10 @@
         </section>
       </aside>
     </section>
+  </div>
+
+  <div v-if="retryPrompt" class="retry-toast" role="alert">
+    {{ retryPrompt }}
   </div>
 </template>
 
@@ -153,7 +157,10 @@ let currentAudioFormat = {
   sampleRate: 16000,
   channels: 1
 }
+let isReceivingTtsAudio = false
+let ttsAudioChunks = []
 let recordingLimitTimer = null
+let retryPromptTimer = null
 
 const wsBaseUrl = import.meta.env.VITE_WS_BASE_URL ?? 'ws://127.0.0.1:8000'
 
@@ -167,6 +174,8 @@ const scoreItems = computed(() => [
 ])
 
 const isSummarizing = ref(false)
+const ttsError = ref('')
+const retryPrompt = ref('')
 
 const scrollToBottom = async () => {
   await nextTick()
@@ -199,6 +208,8 @@ const playNextAudio = async () => {
 
 const stopAudioPlayback = async () => {
   audioQueue.length = 0
+  ttsAudioChunks = []
+  isReceivingTtsAudio = false
   if (activeAudioSource) {
     try {
       activeAudioSource.stop()
@@ -217,6 +228,30 @@ const stopAudioPlayback = async () => {
   if (playbackAudioContext && playbackAudioContext.state === 'running') {
     await playbackAudioContext.suspend()
   }
+}
+
+const enqueueBufferedTtsAudio = () => {
+  if (ttsAudioChunks.length === 0) return
+  audioQueue.push({
+    arrayBuffer: mergeArrayBuffers(ttsAudioChunks),
+    ...currentAudioFormat
+  })
+  ttsAudioChunks = []
+  playNextAudio()
+}
+
+const mergeArrayBuffers = (chunks) => {
+  const totalBytes = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+  const merged = new Uint8Array(totalBytes)
+  let offset = 0
+
+  chunks.forEach((chunk) => {
+    const bytes = new Uint8Array(chunk)
+    merged.set(bytes, offset)
+    offset += bytes.byteLength
+  })
+
+  return merged.buffer
 }
 
 const getPlaybackAudioContext = async () => {
@@ -311,6 +346,15 @@ const handleTextMessage = (data) => {
   if (payload.type === 'asr_empty') {
     chatStore.setTranscriptDraft('')
     chatStore.replaceLastPendingUserMessage(payload.message ?? '没有识别到有效语音，请重新说一遍。')
+    showRetryPrompt(payload.message ?? '没有识别到有效语音，请重新说一遍。')
+    scrollToBottom()
+    return
+  }
+
+  if (payload.type === 'asr_timeout') {
+    chatStore.setTranscriptDraft('')
+    chatStore.replaceLastPendingUserMessage(payload.message ?? '没听清，请重试。')
+    showRetryPrompt(payload.message ?? '没听清，请重试。')
     scrollToBottom()
     return
   }
@@ -333,10 +377,21 @@ const handleTextMessage = (data) => {
       channels: payload.channels ?? 1,
       mimeType: payload.mime_type
     }
+    ttsAudioChunks = []
+    isReceivingTtsAudio = true
     return
   }
 
   if (payload.type === 'tts_audio_end') {
+    isReceivingTtsAudio = false
+    enqueueBufferedTtsAudio()
+    return
+  }
+
+  if (payload.type === 'tts_error') {
+    ttsError.value = payload.message ?? '语音合成失败，请检查讯飞 TTS 音色配置。'
+    ttsAudioChunks = []
+    isReceivingTtsAudio = false
     return
   }
 
@@ -383,11 +438,15 @@ const {
     },
     onMessage: (event) => {
       if (event.data instanceof ArrayBuffer) {
-        audioQueue.push({
-          arrayBuffer: event.data,
-          ...currentAudioFormat
-        })
-        playNextAudio()
+        if (isReceivingTtsAudio) {
+          ttsAudioChunks.push(event.data)
+        } else {
+          audioQueue.push({
+            arrayBuffer: event.data,
+            ...currentAudioFormat
+          })
+          playNextAudio()
+        }
       } else if (typeof event.data === 'string') {
         handleTextMessage(event.data)
       }
@@ -419,6 +478,7 @@ const controlHint = computed(() => {
 
 const startSpeaking = async () => {
   if (!isConnected.value || isRecording.value) return
+  ttsError.value = ''
   await stopAudioPlayback()
   await getPlaybackAudioContext()
   const ok = await start()
@@ -437,6 +497,15 @@ const stopSpeaking = () => {
   sendJson({ action: 'stop_speaking' })
   chatStore.addMessage('user', '正在识别语音...', { pending: true })
   scrollToBottom()
+}
+
+const showRetryPrompt = (message) => {
+  retryPrompt.value = message || '没听清，请重试。'
+  if (retryPromptTimer) window.clearTimeout(retryPromptTimer)
+  retryPromptTimer = window.setTimeout(() => {
+    retryPrompt.value = ''
+    retryPromptTimer = null
+  }, 2600)
 }
 
 const reconnect = () => {
@@ -478,6 +547,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (recordingLimitTimer) window.clearTimeout(recordingLimitTimer)
+  if (retryPromptTimer) window.clearTimeout(retryPromptTimer)
   stop()
   disconnect()
   stopAudioPlayback()
@@ -724,6 +794,23 @@ onUnmounted(() => {
   margin: 10px 0 0;
   color: var(--red);
   font-weight: 700;
+}
+
+.retry-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  z-index: 40;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 12px 16px;
+  color: #fff;
+  font-size: 0.95rem;
+  font-weight: 850;
+  text-align: center;
+  background: rgba(17, 24, 39, 0.92);
+  border-radius: 8px;
+  box-shadow: 0 16px 36px rgba(15, 23, 42, 0.24);
+  transform: translateX(-50%);
 }
 
 .side-stack {

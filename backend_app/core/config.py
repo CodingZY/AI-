@@ -33,9 +33,13 @@ class Settings(BaseSettings):
     xfyun_api_key: str = Field(default="", validation_alias="XFYUN_API_KEY")
     xfyun_api_secret: str = Field(default="", validation_alias="XFYUN_API_SECRET")
     xfyun_asr_url: str = Field(default="wss://iat-api.xfyun.cn/v2/iat", validation_alias="XFYUN_ASR_URL")
+    asr_final_timeout_seconds: float = Field(default=12.0, validation_alias="ASR_FINAL_TIMEOUT_SECONDS")
     xfyun_ise_url: str = Field(default="wss://ise-api.xfyun.cn/v2/open-ise", validation_alias="XFYUN_ISE_URL")
     xfyun_tts_url: str = Field(default="wss://tts-api.xfyun.cn/v2/tts", validation_alias="XFYUN_TTS_URL")
     xfyun_tts_voice: str = Field(default="xiaoyan", validation_alias="XFYUN_TTS_VOICE")
+    xfyun_tts_speed: int = Field(default=55, validation_alias="XFYUN_TTS_SPEED")
+    xfyun_tts_volume: int = Field(default=50, validation_alias="XFYUN_TTS_VOLUME")
+    xfyun_tts_pitch: int = Field(default=50, validation_alias="XFYUN_TTS_PITCH")
 
     max_context_messages: int = Field(default=20, validation_alias="MAX_CONTEXT_MESSAGES")
     max_audio_buffer_bytes: int = Field(default=1024 * 1024 * 8, validation_alias="MAX_AUDIO_BUFFER_BYTES")

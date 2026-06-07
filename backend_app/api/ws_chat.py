@@ -1,9 +1,11 @@
-import json
 import asyncio
+import json
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocketState
 
+from core.config import get_settings
 from models.db_models import PracticeRepository
 from models.memory_manager import MemoryManager
 from services.asr_service import ASRService
@@ -29,6 +31,7 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
     scenario = session["scenario"]
     dialogue_goal = ""
     send_lock = asyncio.Lock()
+    settings = get_settings()
 
     await send_json(websocket, {"type": "session_ready", "session_id": session_id, "scenario": scenario}, send_lock)
 
@@ -52,7 +55,22 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
             elif action == "start_speaking":
                 await send_json(websocket, {"type": "asr_temp", "text": ""}, send_lock)
             elif action == "stop_speaking":
-                result = await ASRService.push_audio(session_id, b"", is_final=True)
+                try:
+                    result = await asyncio.wait_for(
+                        ASRService.push_audio(session_id, b"", is_final=True),
+                        timeout=settings.asr_final_timeout_seconds,
+                    )
+                except asyncio.TimeoutError:
+                    ASRService.clear_session(session_id)
+                    await send_json(
+                        websocket,
+                        {
+                            "type": "asr_timeout",
+                            "message": "没听清，请重试。",
+                        },
+                        send_lock,
+                    )
+                    continue
                 if not result.get("recognized", True) or not result.get("text", "").strip():
                     await send_json(
                         websocket,
@@ -76,6 +94,8 @@ async def practice_websocket(websocket: WebSocket, session_id: str):
 
     except WebSocketDisconnect:
         ASRService.clear_session(session_id)
+    except RuntimeError:
+        ASRService.clear_session(session_id)
 
 
 async def handle_user_text(
@@ -90,13 +110,19 @@ async def handle_user_text(
 ) -> None:
 # 首先把用户的原话和发音评分存入记忆库，并下发给前端（asr_final 和 scores），让前端更新聊天气泡和分数面板。
     await memory.append_message({"role": "user", "content": user_text, "score": score})
-    await send_json(websocket, {"type": "asr_final", "text": user_text, "score": score}, send_lock)
-    await send_json(websocket, {"type": "scores", "scores": score}, send_lock)
+    if not await send_json(websocket, {"type": "asr_final", "text": user_text, "score": score}, send_lock):
+        return
+    if not await send_json(websocket, {"type": "scores", "scores": score}, send_lock):
+        return
 
 # 【副轨】异步纠错：通过 asyncio.create_task 创建了一个后台任务去执行 send_correction（语法纠错）。
     correction_task = asyncio.create_task(send_correction(websocket, session_id, memory, user_text, send_lock))
-    await reply_to_user(websocket, session_id, scenario, dialogue_goal, memory, user_text, send_lock)
-    await correction_task
+    try:
+        await reply_to_user(websocket, session_id, scenario, dialogue_goal, memory, user_text, send_lock)
+        await correction_task
+    finally:
+        if not correction_task.done():
+            correction_task.cancel()
 
 
 async def reply_to_user(
@@ -117,9 +143,11 @@ async def reply_to_user(
 
     async for chunk in LLMService.generate_reply_stream(context, user_text, scenario):
         reply += chunk
-        await send_json(websocket, {"type": "llm_text_chunk", "text": chunk}, send_lock)
+        if not await send_json(websocket, {"type": "llm_text_chunk", "text": chunk}, send_lock):
+            return
 
-    await stream_tts_audio(websocket, reply, send_lock)
+    if not await stream_tts_audio(websocket, reply, send_lock):
+        return
 
     await memory.append_message({"role": "assistant", "content": reply})
     await send_json(websocket, {"type": "llm_done", "text": reply, "session_id": session_id}, send_lock)
@@ -146,10 +174,10 @@ async def stream_tts_audio(
     websocket: WebSocket,
     text: str,
     send_lock: asyncio.Lock,
-) -> None:
+) -> bool:
     if not text.strip():
-        return
-    await send_json(
+        return True
+    if not await send_json(
         websocket,
         {
             "type": "tts_audio_start",
@@ -158,11 +186,16 @@ async def stream_tts_audio(
             "channels": 1,
         },
         send_lock,
-    )
-    async for audio in TTSService.synthesize_stream(text):
-        async with send_lock:
-            await websocket.send_bytes(audio)
-    await send_json(websocket, {"type": "tts_audio_end"}, send_lock)
+    ):
+        return False
+    try:
+        async for audio in TTSService.synthesize_stream(text):
+            if not await send_bytes(websocket, audio, send_lock):
+                return False
+    except RuntimeError as exc:
+        await send_json(websocket, {"type": "tts_error", "message": str(exc)}, send_lock)
+        return await send_json(websocket, {"type": "tts_audio_end"}, send_lock)
+    return await send_json(websocket, {"type": "tts_audio_end"}, send_lock)
 
 
 def is_perfect_correction(correction: Dict[str, Any]) -> bool:
@@ -176,12 +209,41 @@ async def send_json(
     websocket: WebSocket,
     payload: Dict[str, Any],
     send_lock: Optional[asyncio.Lock] = None,
-) -> None:
+) -> bool:
+    if websocket.application_state != WebSocketState.CONNECTED:
+        return False
+    data = json.dumps(payload, ensure_ascii=False)
     if send_lock is None:
-        await websocket.send_text(json.dumps(payload, ensure_ascii=False))
-        return
-    async with send_lock:
-        await websocket.send_text(json.dumps(payload, ensure_ascii=False))
+        try:
+            await websocket.send_text(data)
+            return True
+        except (RuntimeError, WebSocketDisconnect):
+            return False
+    try:
+        async with send_lock:
+            if websocket.application_state != WebSocketState.CONNECTED:
+                return False
+            await websocket.send_text(data)
+            return True
+    except (RuntimeError, WebSocketDisconnect):
+        return False
+
+
+async def send_bytes(
+    websocket: WebSocket,
+    payload: bytes,
+    send_lock: asyncio.Lock,
+) -> bool:
+    if websocket.application_state != WebSocketState.CONNECTED:
+        return False
+    try:
+        async with send_lock:
+            if websocket.application_state != WebSocketState.CONNECTED:
+                return False
+            await websocket.send_bytes(payload)
+            return True
+    except (RuntimeError, WebSocketDisconnect):
+        return False
 
 
 def parse_payload(raw: str) -> Dict[str, Any]:

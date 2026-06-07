@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import re
 from base64 import b64decode, b64encode
 from email.utils import formatdate
 from typing import AsyncGenerator
@@ -20,11 +21,15 @@ class TTSService:
     @classmethod
     async def synthesize_stream(cls, text: str) -> AsyncGenerator[bytes, None]:
         settings = get_settings()
-        if not text.strip() or not settings.has_xfyun_credentials:
+        clean_text = cls._normalize_text(text)
+        if not clean_text or not settings.has_xfyun_credentials:
             return
 
         if websockets is None:
             raise RuntimeError("websockets is required for XFYUN TTS.")
+
+        if settings.debug:
+            print(f"[tts] voice={settings.xfyun_tts_voice} chars={len(clean_text)} text={clean_text[:80]}")
 
         # XFYUN TTS returns base64 audio chunks over websocket.
         auth_url = cls._build_auth_url(settings.xfyun_tts_url, settings.xfyun_api_key, settings.xfyun_api_secret)
@@ -35,8 +40,11 @@ class TTSService:
                 "auf": "audio/L16;rate=16000",
                 "vcn": settings.xfyun_tts_voice,
                 "tte": "UTF8",
+                "speed": settings.xfyun_tts_speed,
+                "volume": settings.xfyun_tts_volume,
+                "pitch": settings.xfyun_tts_pitch,
             },
-            "data": {"status": 2, "text": b64encode(text.encode("utf-8")).decode("ascii")},
+            "data": {"status": 2, "text": b64encode(clean_text.encode("utf-8")).decode("ascii")},
         }
 
         async with websockets.connect(auth_url, ping_interval=None) as ws:
@@ -44,12 +52,21 @@ class TTSService:
             async for raw_message in ws:
                 response = json.loads(raw_message)
                 if response.get("code", 0) != 0:
-                    raise RuntimeError(response.get("message", "XFYUN TTS failed"))
+                    code = response.get("code")
+                    message = response.get("message", "XFYUN TTS failed")
+                    raise RuntimeError(f"XFYUN TTS failed: code={code}, message={message}")
                 audio = response.get("data", {}).get("audio")
                 if audio:
                     yield b64decode(audio)
                 if response.get("data", {}).get("status") == 2:
                     break
+
+    @staticmethod
+    def _normalize_text(text: str) -> str:
+        clean = re.sub(r"\s+", " ", text).strip()
+        clean = re.sub(r"\s+([,.!?;:])", r"\1", clean)
+        clean = re.sub(r"([,.!?;:])(?=\S)", r"\1 ", clean)
+        return clean
 
     @staticmethod
     def _build_auth_url(base_url: str, api_key: str, api_secret: str) -> str:
