@@ -1,0 +1,9 @@
+# ---- Node.js (前端) ----
+node_modules/
+
+# ---- Python (后端) ----
+__pycache__
+
+# ---- 环境变量与隐私 (绝对不能上传) ----
+.env
+.env.*

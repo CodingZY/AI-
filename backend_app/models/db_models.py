@@ -38,7 +38,7 @@ class PracticeRepository:
         params: List[Any] = []
         user_filter = ""
         if user_id is not None:
-            user_filter = "WHERE user_id = %s"
+            user_filter = "WHERE user_id = %s OR user_id IS NULL"
             params.append(user_id)
         params.append(limit)
 
@@ -101,19 +101,74 @@ class PracticeRepository:
                 )
             conn.commit()
 
+    def get_summary(self, session_id: str, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        params: List[Any] = [session_id]
+        user_filter = ""
+        if user_id is not None:
+            user_filter = "AND user_id = %s"
+            params.append(user_id)
+
+        with get_mysql_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    f"""
+                    SELECT user_id, summary
+                    FROM practice_summaries
+                    WHERE session_id = %s
+                      {user_filter}
+                    """,
+                    tuple(params),
+                )
+                row = cursor.fetchone()
+
+        if not row:
+            return None
+
+        summary = self._json_loads(row.get("summary"), {})
+        summary.setdefault("user_id", row.get("user_id"))
+        return summary
+
 
     @classmethod
     def _session_from_summary_row(cls, row: Mapping[str, Any]) -> Dict[str, Any]:
         summary = cls._json_loads(row.get("summary"), {})
+        metrics = summary.get("session_metrics", {})
         dialogue = summary.get("dialogue_overview", {})
+        if not isinstance(metrics, dict):
+            metrics = {}
+        if not isinstance(dialogue, dict):
+            dialogue = {}
         created_at = cls._serialize_datetime(row.get("created_at"))
+        summary_txt = cls._summary_text(summary)
         return {
             "session_id": row["session_id"],
             "user_id": row.get("user_id"),
-            "scenario": dialogue.get("scenario", "interview"),
-            "created_at": created_at,
+            "scenario": metrics.get("scenario") or dialogue.get("scenario", "interview"),
+            "create_time": created_at,
+            "summary_txt": summary_txt,
             "status": "completed",
         }
+
+    @staticmethod
+    def _summary_text(summary: Dict[str, Any]) -> str:
+        for key in ("summary_txt", "summary_text"):
+            value = summary.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+
+        dialogue = summary.get("dialogue_overview")
+        if isinstance(dialogue, str) and dialogue.strip():
+            return dialogue.strip()
+        if isinstance(dialogue, dict):
+            for key in ("summary", "compressed_content"):
+                value = dialogue.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+
+        strengths = summary.get("strengths")
+        if isinstance(strengths, list) and strengths:
+            return str(strengths[0])
+        return "暂无总结文本"
 
     @staticmethod
     def _user_id_for_summary(session_id: str, summary: Dict[str, Any]) -> Optional[int]:

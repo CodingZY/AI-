@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -61,6 +62,11 @@ async def scenarios() -> List[Dict[str, str]]:
             "name": "Business Meeting",
             "description": "Practice opinions, clarification, and follow-up questions.",
         },
+        {
+            "key": "travel",
+            "name": "Airport and hotel",
+            "description": "Practice travel situations.",
+        },
     ]
 
 
@@ -98,6 +104,7 @@ async def finish_session(session_id: str) -> Dict[str, Any]:
     messages = await memory.get_current_messages()
     corrections = await memory.get_current_corrections()
     summary = await LLMService.generate_summary(messages, session["scenario"], corrections)
+    summary["session_metrics"] = build_session_metrics(session, messages, corrections)
     await memory.compress_and_save(summary)
     return {"session_id": session_id, "summary": summary}
 
@@ -113,3 +120,41 @@ async def get_summary(
     if not summary:
         raise HTTPException(status_code=404, detail="Summary not found")
     return {"session_id": session_id, "summary": summary}
+
+
+def build_session_metrics(
+    session: Dict[str, Any],
+    messages: List[Dict[str, Any]],
+    corrections: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    user_turn_count = sum(1 for item in messages if item.get("role") == "user")
+    assistant_turn_count = sum(1 for item in messages if item.get("role") == "assistant")
+    duration_minutes = calculate_duration_minutes(session.get("created_at"), bool(messages))
+
+    return {
+        "scenario": session.get("scenario", "interview"),
+        "dialogue_turns": user_turn_count,
+        "user_turn_count": user_turn_count,
+        "assistant_turn_count": assistant_turn_count,
+        "message_count": len([item for item in messages if item.get("role") != "system"]),
+        "duration_minutes": duration_minutes,
+        "correction_count": len(corrections),
+    }
+
+
+def calculate_duration_minutes(created_at: Any, has_messages: bool) -> int:
+    if not created_at:
+        return 1 if has_messages else 0
+
+    try:
+        started_at = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+    except ValueError:
+        return 1 if has_messages else 0
+
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+
+    elapsed_seconds = max(0, (datetime.now(timezone.utc) - started_at).total_seconds())
+    if elapsed_seconds == 0:
+        return 1 if has_messages else 0
+    return max(1, round(elapsed_seconds / 60))

@@ -26,17 +26,6 @@ CREATE TABLE scenarios (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='练习场景表';
 
 
-CREATE TABLE practice_messages (
-  id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
-  user_id BIGINT UNSIGNED DEFAULT NULL,
-  scenario_code VARCHAR(32) NOT NULL,
-  session_id VARCHAR(64) NOT NULL,
-  content TEXT NOT NULL COMMENT 'Redis 对话历史压缩后的内容',
-  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  KEY idx_messages_session_id (session_id),
-  KEY idx_messages_created_at (created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='对话消息表';
-
 CREATE TABLE corrections (
   id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
   session_id VARCHAR(64) NOT NULL,
@@ -54,9 +43,11 @@ CREATE TABLE corrections (
 CREATE TABLE practice_summaries (
   id BIGINT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
   session_id VARCHAR(64) NOT NULL,
+  user_id BIGINT UNSIGNED DEFAULT NULL,
   summary JSON NOT NULL COMMENT '课后总结JSON，包含 scores/summary_text/strengths/improvements/practice_plan/correction_overview/dialogue_overview',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uk_summaries_session_id (session_id)
+  UNIQUE KEY uk_summaries_session_id (session_id),
+  KEY idx_summaries_user_created_at (user_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='课后总结表';
 ```
 
@@ -64,6 +55,7 @@ CREATE TABLE practice_summaries (
 
 ```json
 {
+  "user_id": 1,
   "scores": {
     "pronunciation": 0,
     "fluency": 0,

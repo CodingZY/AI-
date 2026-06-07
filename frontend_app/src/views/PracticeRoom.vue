@@ -86,7 +86,7 @@
       </div>
 
       <aside class="side-stack">
-        <ErrorCorrection :corrections="chatStore.corrections" />
+        <ErrorCorrection :corrections="chatStore.corrections" :feedback-status="chatStore.feedbackStatus" />
 
         <section class="panel pronunciation-panel">
           <div class="panel-heading">
@@ -145,6 +145,14 @@ const audioQueue = []
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
 const MAX_RECORDING_SECONDS = 60
 let isPlaying = false
+let playbackAudioContext = null
+let activeAudioSource = null
+let activeHtmlAudio = null
+let currentAudioFormat = {
+  format: 'pcm_s16le',
+  sampleRate: 16000,
+  channels: 1
+}
 let recordingLimitTimer = null
 
 const wsBaseUrl = import.meta.env.VITE_WS_BASE_URL ?? 'ws://127.0.0.1:8000'
@@ -171,25 +179,111 @@ const playNextAudio = async () => {
   if (audioQueue.length === 0 || isPlaying) return
   isPlaying = true
 
-  const arrayBuffer = audioQueue.shift()
-  const blob = new Blob([arrayBuffer], { type: 'audio/mpeg' })
-  const url = URL.createObjectURL(blob)
-  const audio = new Audio(url)
-
+  const item = audioQueue.shift()
   const cleanup = () => {
-    URL.revokeObjectURL(url)
     isPlaying = false
     playNextAudio()
   }
 
-  audio.onended = cleanup
-  audio.onerror = cleanup
-
   try {
-    await audio.play()
+    if (item.format === 'pcm_s16le') {
+      await playPcm16(item.arrayBuffer, item)
+    } else {
+      await playEncodedAudio(item.arrayBuffer, item.mimeType ?? 'audio/mpeg')
+    }
+    cleanup()
   } catch {
     cleanup()
   }
+}
+
+const stopAudioPlayback = async () => {
+  audioQueue.length = 0
+  if (activeAudioSource) {
+    try {
+      activeAudioSource.stop()
+    } catch {
+      // Source may already have ended.
+    }
+    activeAudioSource.disconnect()
+    activeAudioSource = null
+  }
+  if (activeHtmlAudio) {
+    activeHtmlAudio.pause()
+    activeHtmlAudio.src = ''
+    activeHtmlAudio = null
+  }
+  isPlaying = false
+  if (playbackAudioContext && playbackAudioContext.state === 'running') {
+    await playbackAudioContext.suspend()
+  }
+}
+
+const getPlaybackAudioContext = async () => {
+  if (!playbackAudioContext || playbackAudioContext.state === 'closed') {
+    playbackAudioContext = new (window.AudioContext || window.webkitAudioContext)()
+  }
+  if (playbackAudioContext.state === 'suspended') {
+    await playbackAudioContext.resume()
+  }
+  return playbackAudioContext
+}
+
+const playPcm16 = async (arrayBuffer, format) => {
+  const audioContext = await getPlaybackAudioContext()
+  const channels = format.channels ?? 1
+  const sampleRate = format.sampleRate ?? 16000
+  const samples = new Int16Array(arrayBuffer)
+  const frameCount = Math.floor(samples.length / channels)
+  const audioBuffer = audioContext.createBuffer(channels, frameCount, sampleRate)
+
+  for (let channel = 0; channel < channels; channel += 1) {
+    const channelData = audioBuffer.getChannelData(channel)
+    for (let index = 0; index < frameCount; index += 1) {
+      channelData[index] = samples[index * channels + channel] / 32768
+    }
+  }
+
+  await new Promise((resolve, reject) => {
+    const source = audioContext.createBufferSource()
+    activeAudioSource = source
+    source.buffer = audioBuffer
+    source.connect(audioContext.destination)
+    source.onended = () => {
+      if (activeAudioSource === source) activeAudioSource = null
+      resolve()
+    }
+    try {
+      source.start()
+    } catch (err) {
+      reject(err)
+    }
+  })
+}
+
+const playEncodedAudio = async (arrayBuffer, mimeType) => {
+  const blob = new Blob([arrayBuffer], { type: mimeType })
+  const url = URL.createObjectURL(blob)
+  const audio = new Audio(url)
+  activeHtmlAudio = audio
+
+  await new Promise((resolve, reject) => {
+    const cleanup = () => URL.revokeObjectURL(url)
+    audio.onended = () => {
+      if (activeHtmlAudio === audio) activeHtmlAudio = null
+      cleanup()
+      resolve()
+    }
+    audio.onerror = () => {
+      if (activeHtmlAudio === audio) activeHtmlAudio = null
+      cleanup()
+      reject(new Error('Audio playback failed'))
+    }
+    audio.play().catch((err) => {
+      cleanup()
+      reject(err)
+    })
+  })
 }
 
 const handleTextMessage = (data) => {
@@ -214,6 +308,13 @@ const handleTextMessage = (data) => {
     return
   }
 
+  if (payload.type === 'asr_empty') {
+    chatStore.setTranscriptDraft('')
+    chatStore.replaceLastPendingUserMessage(payload.message ?? '没有识别到有效语音，请重新说一遍。')
+    scrollToBottom()
+    return
+  }
+
   if (payload.type === 'llm_text_chunk') {
     chatStore.appendAssistantStream(payload.text ?? '')
     scrollToBottom()
@@ -222,6 +323,20 @@ const handleTextMessage = (data) => {
 
   if (payload.type === 'llm_done') {
     chatStore.finishAssistantStream()
+    return
+  }
+
+  if (payload.type === 'tts_audio_start') {
+    currentAudioFormat = {
+      format: payload.format ?? 'pcm_s16le',
+      sampleRate: payload.sample_rate ?? 16000,
+      channels: payload.channels ?? 1,
+      mimeType: payload.mime_type
+    }
+    return
+  }
+
+  if (payload.type === 'tts_audio_end') {
     return
   }
 
@@ -234,6 +349,11 @@ const handleTextMessage = (data) => {
 
   if (payload.type === 'correction') {
     chatStore.addCorrection(payload)
+    return
+  }
+
+  if (payload.type === 'correction_perfect') {
+    chatStore.setFeedbackStatus('Perfect')
     return
   }
 
@@ -263,7 +383,10 @@ const {
     },
     onMessage: (event) => {
       if (event.data instanceof ArrayBuffer) {
-        audioQueue.push(event.data)
+        audioQueue.push({
+          arrayBuffer: event.data,
+          ...currentAudioFormat
+        })
         playNextAudio()
       } else if (typeof event.data === 'string') {
         handleTextMessage(event.data)
@@ -296,6 +419,8 @@ const controlHint = computed(() => {
 
 const startSpeaking = async () => {
   if (!isConnected.value || isRecording.value) return
+  await stopAudioPlayback()
+  await getPlaybackAudioContext()
   const ok = await start()
   if (!ok) return
 
@@ -327,16 +452,19 @@ const finishAndSummarize = async () => {
   stop()
   disconnect()
 
-  const response = await fetch(`${apiBaseUrl}/api/sessions/${chatStore.currentSessionId}/summary`, {
-    method: 'POST'
-  })
-  if (response.ok) {
-    const payload = await response.json()
-    chatStore.setLatestSummary(payload.summary)
+  try {
+    const response = await fetch(`${apiBaseUrl}/api/sessions/${chatStore.currentSessionId}/summary`, {
+      method: 'POST'
+    })
+    if (response.ok) {
+      const payload = await response.json()
+      chatStore.setLatestSummary(payload.summary)
+    }
+  } finally {
+    chatStore.clearPracticeState()
+    isSummarizing.value = false
+    router.push('/summary')
   }
-  chatStore.clearPracticeState()
-  isSummarizing.value = false
-  router.push('/summary')
 }
 
 onMounted(() => {
@@ -352,6 +480,11 @@ onUnmounted(() => {
   if (recordingLimitTimer) window.clearTimeout(recordingLimitTimer)
   stop()
   disconnect()
+  stopAudioPlayback()
+  if (playbackAudioContext && playbackAudioContext.state !== 'closed') {
+    playbackAudioContext.close().catch(() => {})
+  }
+  playbackAudioContext = null
 })
 </script>
 

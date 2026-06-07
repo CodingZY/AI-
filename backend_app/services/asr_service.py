@@ -61,7 +61,10 @@ class ASRService:
         # IAT recognizes text, then ISE scores pronunciation and fluency.
         if not final_text and settings.has_xfyun_credentials:
             final_text = await cls._xfyun_iat_once(full_audio)
-        final_text = (final_text or "I would like to practice English.").strip()
+        final_text = (final_text or "").strip()
+        if not final_text:
+            cls.clear_session(session_id)
+            return {"is_final": True, "text": "", "score": {}, "recognized": False}
 
         score = cls.evaluate_pronunciation(full_audio, final_text)
         if settings.has_xfyun_credentials:

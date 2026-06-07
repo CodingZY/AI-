@@ -84,6 +84,7 @@ export const useChatStore = defineStore('chat', () => {
   ])
   const scores = ref({ ...defaultScores })
   const transcriptDraft = ref('')
+  const feedbackStatus = ref('')
 
   const currentScenario = computed(
     () => scenarios.find((item) => item.id === currentScenarioId.value) ?? scenarios[0]
@@ -108,6 +109,7 @@ export const useChatStore = defineStore('chat', () => {
     sessionStartedAt.value = Date.now()
     corrections.value = []
     transcriptDraft.value = ''
+    feedbackStatus.value = ''
     scores.value = { ...defaultScores }
     messages.value = [
       {
@@ -165,6 +167,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   const addCorrection = (correctionData) => {
+    feedbackStatus.value = ''
     corrections.value.unshift({
       id: crypto.randomUUID(),
       type: correctionData.category ?? 'grammar',
@@ -178,6 +181,10 @@ export const useChatStore = defineStore('chat', () => {
 
   const updateScores = (nextScores = {}) => {
     scores.value = { ...scores.value, ...nextScores }
+  }
+
+  const setFeedbackStatus = (value) => {
+    feedbackStatus.value = value
   }
 
   const setTranscriptDraft = (value) => {
@@ -201,6 +208,7 @@ export const useChatStore = defineStore('chat', () => {
     messages.value = []
     corrections.value = []
     transcriptDraft.value = ''
+    feedbackStatus.value = ''
     pronunciationNotes.value = []
     scores.value = { ...emptyScores }
     practicePrompt.value = ''
@@ -224,6 +232,7 @@ export const useChatStore = defineStore('chat', () => {
     scores,
     overallScore,
     transcriptDraft,
+    feedbackStatus,
     selectScenario,
     resetSession,
     ensureSession,
@@ -233,6 +242,7 @@ export const useChatStore = defineStore('chat', () => {
     finishAssistantStream,
     addCorrection,
     updateScores,
+    setFeedbackStatus,
     setTranscriptDraft,
     setPracticePrompt,
     setLatestSummary,

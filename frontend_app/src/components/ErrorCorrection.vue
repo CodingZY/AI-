@@ -8,7 +8,13 @@
       <span class="count">{{ corrections.length }}</span>
     </div>
 
-    <div v-if="corrections.length === 0" class="empty-state">
+    <div v-if="feedbackStatus && corrections.length === 0" class="empty-state perfect-state">
+      <CheckCircle2 :size="24" />
+      <strong>{{ feedbackStatus }}</strong>
+      <span>这句话语法和表达都可以，继续保持。</span>
+    </div>
+
+    <div v-else-if="corrections.length === 0" class="empty-state">
       <CheckCircle2 :size="24" />
       <strong>暂无纠错记录</strong>
       <span>开始对话后，语法、措辞和发音建议会显示在这里。</span>
@@ -44,6 +50,10 @@ defineProps({
   corrections: {
     type: Array,
     required: true
+  },
+  feedbackStatus: {
+    type: String,
+    default: ''
   }
 })
 
@@ -113,6 +123,10 @@ h2 {
 
 .empty-state strong {
   color: var(--text);
+}
+
+.perfect-state {
+  color: var(--green);
 }
 
 .empty-state span {

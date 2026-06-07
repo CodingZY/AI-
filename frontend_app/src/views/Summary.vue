@@ -2,7 +2,7 @@
   <div class="summary-view">
     <section class="summary-head">
       <div>
-        <h1 class="section-title">课后总结</h1>
+        <h1 class="section-title">练习总结</h1>
         <p class="section-subtitle">
           基于当前会话的对话记录、实时纠错和发音指标，生成可量化的复盘视图。
         </p>
@@ -73,9 +73,15 @@
         </div>
 
         <div class="advice-box">
-          <strong>下一步建议</strong>
-          <p>{{ nextAdvice }}</p>
+          <strong>本轮亮点</strong>
+          <p v-for="item in strengthItems" :key="item.label">{{ item.value }}</p>
         </div>
+
+        <div v-if="dialogueOverviewText" class="advice-box compact">
+          <strong>对话摘要</strong>
+          <p>{{ dialogueOverviewText }}</p>
+        </div>
+
       </div>
     </section>
 
@@ -92,14 +98,21 @@
           <strong>{{ item.original_text || '未提供原句' }}</strong>
           <span>{{ item.suggestion || item.feedback }}</span>
         </article>
+
+        <div v-if="improvementItems.length > 0" class="embedded-list">
+          <article v-for="item in improvementItems" :key="item.label" class="summary-item">
+            <strong>{{ item.label }}</strong>
+            <span>{{ item.value }}</span>
+          </article>
+        </div>
       </div>
 
       <div class="panel list-panel">
         <div class="panel-title">
-          <h2>发音关注</h2>
+          <h2>练习计划</h2>
           <Volume2 :size="22" />
         </div>
-        <article v-for="note in pronunciationItems" :key="note.label" class="summary-item">
+        <article v-for="note in practicePlanItems" :key="note.label" class="summary-item">
           <strong>{{ note.label }}</strong>
           <span>{{ note.value }}</span>
         </article>
@@ -138,33 +151,68 @@ const overallScore = computed(() => {
   return Math.round(values.reduce((sum, value) => sum + value, 0) / values.length)
 })
 
-const dialogueOverview = computed(() => summary.value.dialogue_overview ?? {})
-const correctionOverview = computed(() => summary.value.correction_overview ?? {})
+const asArray = (value) => {
+  if (Array.isArray(value)) return value
+  if (typeof value === 'string' && value.trim()) return [value.trim()]
+  return []
+}
+
+const asObject = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {})
+const asText = (value) => (typeof value === 'string' ? value.trim() : '')
+
+const dialogueOverview = computed(() => asObject(summary.value.dialogue_overview))
+const correctionOverview = computed(() => asObject(summary.value.correction_overview))
+const sessionMetrics = computed(() => asObject(summary.value.session_metrics))
+const dialogueOverviewText = computed(() => {
+  const raw = summary.value.dialogue_overview
+  if (typeof raw === 'string') return raw
+  return dialogueOverview.value.summary ?? dialogueOverview.value.compressed_content ?? ''
+})
+
+const summaryText = computed(() => {
+  return summary.value.summary_text || dialogueOverviewText.value || '本次练习已完成，请结合纠错和练习计划继续复盘。'
+})
 
 const scenarioTitle = computed(() => {
-  const scenario = dialogueOverview.value.scenario
+  const scenario = sessionMetrics.value.scenario ?? dialogueOverview.value.scenario
   return chatStore.scenarios.find((item) => item.id === scenario)?.title ?? chatStore.currentScenario.title
 })
 
 const dialogueTurns = computed(() => {
-  return dialogueOverview.value.turn_count ?? chatStore.messages.filter((item) => item.role !== 'system').length
+  return (
+    sessionMetrics.value.dialogue_turns ??
+    sessionMetrics.value.user_turn_count ??
+    dialogueOverview.value.turn_count ??
+    dialogueOverview.value.user_turn_count ??
+    chatStore.messages.filter((item) => item.role === 'user').length
+  )
 })
 
-const practiceMinutes = computed(() => dialogueOverview.value.duration_minutes ?? chatStore.sessionMinutes)
+const practiceMinutes = computed(() => {
+  return sessionMetrics.value.duration_minutes ?? dialogueOverview.value.duration_minutes ?? chatStore.sessionMinutes
+})
 
 const correctionCount = computed(() => {
-  return correctionOverview.value.total_count ?? chatStore.corrections.length
-})
-
-const nextAdvice = computed(() => {
-  const plan = summary.value.practice_plan
-  if (Array.isArray(plan) && plan.length > 0) return plan[0]
-  if (typeof plan === 'string' && plan) return plan
-  return summary.value.summary_text || '先复练出现纠错的句子，再用同一场景完成一轮更快语速的对话。'
+  return (
+    sessionMetrics.value.correction_count ??
+    correctionOverview.value.total_count ??
+    chatStore.corrections.length
+  )
 })
 
 const correctionItems = computed(() => {
   if (chatStore.corrections.length > 0) return chatStore.corrections.slice(0, 5)
+  const overviewText = asText(summary.value.correction_overview)
+  if (overviewText) {
+    return [
+      {
+        id: 'summary-correction-overview',
+        original_text: '纠错概览',
+        suggestion: overviewText,
+        feedback: overviewText
+      }
+    ]
+  }
   const items = correctionOverview.value.items ?? correctionOverview.value.examples ?? []
   if (!Array.isArray(items)) return []
   return items.slice(0, 5).map((item, index) => ({
@@ -175,12 +223,24 @@ const correctionItems = computed(() => {
   }))
 })
 
-const pronunciationItems = computed(() => {
+const improvementItems = computed(() => {
   if (chatStore.pronunciationNotes.length > 0) return chatStore.pronunciationNotes
-  const improvements = summary.value.improvements
-  if (!Array.isArray(improvements)) return []
-  return improvements.slice(0, 3).map((item, index) => ({
-    label: `关注点 ${index + 1}`,
+  return asArray(summary.value.improvements).slice(0, 5).map((item, index) => ({
+    label: `改进点 ${index + 1}`,
+    value: item
+  }))
+})
+
+const strengthItems = computed(() => {
+  return asArray(summary.value.strengths).slice(0, 5).map((item, index) => ({
+    label: `亮点 ${index + 1}`,
+    value: item
+  }))
+})
+
+const practicePlanItems = computed(() => {
+  return asArray(summary.value.practice_plan).slice(0, 5).map((item, index) => ({
+    label: `计划 ${index + 1}`,
     value: item
   }))
 })
@@ -249,7 +309,7 @@ const radarPolygon = computed(() => {
 }
 
 .summary-grid.lower {
-  grid-template-columns: minmax(0, 1fr) minmax(360px, 0.8fr);
+  grid-template-columns: minmax(0, 0.95fr) minmax(360px, 1.05fr);
 }
 
 .radar-panel,
@@ -354,6 +414,17 @@ const radarPolygon = computed(() => {
 .advice-box p {
   margin: 7px 0 0;
   line-height: 1.62;
+}
+
+.embedded-list {
+  display: grid;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.embedded-list > strong {
+  color: var(--text);
 }
 
 .summary-item {

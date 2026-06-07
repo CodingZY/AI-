@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     xfyun_api_key: str = Field(default="", validation_alias="XFYUN_API_KEY")
     xfyun_api_secret: str = Field(default="", validation_alias="XFYUN_API_SECRET")
     xfyun_asr_url: str = Field(default="wss://iat-api.xfyun.cn/v2/iat", validation_alias="XFYUN_ASR_URL")
+    xfyun_ise_url: str = Field(default="wss://ise-api.xfyun.cn/v2/open-ise", validation_alias="XFYUN_ISE_URL")
     xfyun_tts_url: str = Field(default="wss://tts-api.xfyun.cn/v2/tts", validation_alias="XFYUN_TTS_URL")
     xfyun_tts_voice: str = Field(default="xiaoyan", validation_alias="XFYUN_TTS_VOICE")
 

@@ -106,10 +106,10 @@
           @click="openHistorySummary(session.session_id)"
         >
           <span>
-            <strong>{{ scenarioName(session.scenario) }}</strong>
-            <small>{{ formatDate(session.created_at) }}</small>
+            <strong>{{ session.summary_txt || session.summary_text || '暂无总结文本' }}</strong>
+            <small>{{ formatDate(session.create_time || session.created_at) }}</small>
           </span>
-          <span class="history-status">{{ session.status || 'completed' }}</span>
+          <span class="history-status">{{ scenarioName(session.scenario) }}</span>
         </button>
       </div>
     </section>
@@ -513,6 +513,14 @@ textarea {
 .history-item strong,
 .history-item small {
   display: block;
+}
+
+.history-item strong {
+  display: -webkit-box;
+  overflow: hidden;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .history-item small {
