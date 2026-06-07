@@ -13,10 +13,10 @@
           <strong>{{ connectionText }}</strong>
           <small v-if="latency">{{ latency }} ms</small>
         </div>
-        <RouterLink class="button secondary" to="/summary">
+        <button class="button secondary" type="button" :disabled="isSummarizing" @click="finishAndSummarize">
           <ChartNoAxesColumnIncreasing :size="18" />
-          <span>结束并总结</span>
-        </RouterLink>
+          <span>{{ isSummarizing ? '总结中' : '结束并总结' }}</span>
+        </button>
       </div>
     </section>
 
@@ -121,6 +121,7 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   Bot,
   ChartNoAxesColumnIncreasing,
@@ -138,9 +139,13 @@ import { useWebSocket } from '@/hooks/useWebSocket'
 import { useChatStore } from '@/stores/chatStore'
 
 const chatStore = useChatStore()
+const router = useRouter()
 const messagesContainer = ref(null)
 const audioQueue = []
+const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
+const MAX_RECORDING_SECONDS = 60
 let isPlaying = false
+let recordingLimitTimer = null
 
 const wsBaseUrl = import.meta.env.VITE_WS_BASE_URL ?? 'ws://127.0.0.1:8000'
 
@@ -150,8 +155,10 @@ const scoreItems = computed(() => [
   { key: 'pronunciation', label: '发音准确', value: chatStore.scores.pronunciation },
   { key: 'fluency', label: '流利程度', value: chatStore.scores.fluency },
   { key: 'grammar', label: '语法表达', value: chatStore.scores.grammar },
-  { key: 'interaction', label: '互动自然', value: chatStore.scores.interaction }
+  { key: 'vocabulary', label: '词汇表达', value: chatStore.scores.vocabulary }
 ])
+
+const isSummarizing = ref(false)
 
 const scrollToBottom = async () => {
   await nextTick()
@@ -251,7 +258,7 @@ const {
       sendJson({
         action: 'start_session',
         scenario: chatStore.currentScenario.id,
-        prompt: chatStore.currentScenario.prompt
+        prompt: chatStore.practicePrompt || chatStore.currentScenario.prompt
       })
     },
     onMessage: (event) => {
@@ -294,10 +301,13 @@ const startSpeaking = async () => {
 
   chatStore.setTranscriptDraft('')
   sendJson({ action: 'start_speaking' })
+  recordingLimitTimer = window.setTimeout(stopSpeaking, MAX_RECORDING_SECONDS * 1000)
 }
 
 const stopSpeaking = () => {
   if (!isRecording.value) return
+  if (recordingLimitTimer) window.clearTimeout(recordingLimitTimer)
+  recordingLimitTimer = null
   stop()
   sendJson({ action: 'stop_speaking' })
   chatStore.addMessage('user', '正在识别语音...', { pending: true })
@@ -309,13 +319,37 @@ const reconnect = () => {
   window.setTimeout(connect, 100)
 }
 
+const finishAndSummarize = async () => {
+  if (!chatStore.currentSessionId || isSummarizing.value) return
+  isSummarizing.value = true
+  if (recordingLimitTimer) window.clearTimeout(recordingLimitTimer)
+  recordingLimitTimer = null
+  stop()
+  disconnect()
+
+  const response = await fetch(`${apiBaseUrl}/api/sessions/${chatStore.currentSessionId}/summary`, {
+    method: 'POST'
+  })
+  if (response.ok) {
+    const payload = await response.json()
+    chatStore.setLatestSummary(payload.summary)
+  }
+  chatStore.clearPracticeState()
+  isSummarizing.value = false
+  router.push('/summary')
+}
+
 onMounted(() => {
-  chatStore.ensureSession()
+  if (!chatStore.currentSessionId) {
+    router.replace('/')
+    return
+  }
   connect()
   scrollToBottom()
 })
 
 onUnmounted(() => {
+  if (recordingLimitTimer) window.clearTimeout(recordingLimitTimer)
   stop()
   disconnect()
 })

@@ -58,12 +58,23 @@ const defaultScores = {
   pronunciation: 82,
   fluency: 76,
   grammar: 84,
-  interaction: 79
+  vocabulary: 79
+}
+
+const emptyScores = {
+  pronunciation: 0,
+  fluency: 0,
+  grammar: 0,
+  vocabulary: 0
 }
 
 export const useChatStore = defineStore('chat', () => {
-  const currentSessionId = ref(`session_${Date.now()}`)
+  const currentUserId = ref(1)
+  const currentSessionId = ref('')
   const currentScenarioId = ref('interview')
+  const practicePrompt = ref('')
+  const latestSummary = ref(null)
+  const historySessions = ref([])
   const sessionStartedAt = ref(null)
   const messages = ref([])
   const corrections = ref([])
@@ -92,8 +103,8 @@ export const useChatStore = defineStore('chat', () => {
     currentScenarioId.value = scenarioId
   }
 
-  const resetSession = () => {
-    currentSessionId.value = `session_${Date.now()}`
+  const resetSession = (sessionId = `session_${Date.now()}`) => {
+    currentSessionId.value = sessionId
     sessionStartedAt.value = Date.now()
     corrections.value = []
     transcriptDraft.value = ''
@@ -173,12 +184,37 @@ export const useChatStore = defineStore('chat', () => {
     transcriptDraft.value = value
   }
 
-  ensureSession()
+  const setPracticePrompt = (value) => {
+    practicePrompt.value = value
+  }
+
+  const setLatestSummary = (value) => {
+    latestSummary.value = value
+  }
+
+  const setHistorySessions = (value) => {
+    historySessions.value = Array.isArray(value) ? value : []
+  }
+
+  const clearPracticeState = () => {
+    currentSessionId.value = ''
+    messages.value = []
+    corrections.value = []
+    transcriptDraft.value = ''
+    pronunciationNotes.value = []
+    scores.value = { ...emptyScores }
+    practicePrompt.value = ''
+    sessionStartedAt.value = null
+  }
 
   return {
     scenarios,
+    currentUserId,
     currentSessionId,
     currentScenarioId,
+    practicePrompt,
+    latestSummary,
+    historySessions,
     currentScenario,
     sessionStartedAt,
     sessionMinutes,
@@ -197,6 +233,10 @@ export const useChatStore = defineStore('chat', () => {
     finishAssistantStream,
     addCorrection,
     updateScores,
-    setTranscriptDraft
+    setTranscriptDraft,
+    setPracticePrompt,
+    setLatestSummary,
+    setHistorySessions,
+    clearPracticeState
   }
 })

@@ -2,32 +2,30 @@
   <div class="home-view">
     <section class="intro-row">
       <div>
-        <h1 class="section-title">选择场景，开始英语口语陪练</h1>
-        <p class="section-subtitle">
-          面向真实对话训练：支持中英文混合识别、实时语音交互、发音评测、表达纠错和课后量化总结。
-        </p>
+        <h1 class="section-title">选择场景，开始练习</h1>
+        <p class="section-subtitle">选择练习场景，填写对话目标；不填写时使用默认目标。</p>
       </div>
 
       <div class="quick-status panel">
         <div>
-          <span class="metric-label">当前会话</span>
-          <strong>{{ chatStore.currentSessionId }}</strong>
+          <span class="metric-label">当前用户</span>
+          <strong>user_id: {{ chatStore.currentUserId }}</strong>
         </div>
-        <RouterLink class="button secondary" to="/summary">
+        <button class="button secondary" type="button" @click="loadHistorySessions" :disabled="historyLoading">
           <ClipboardList :size="18" />
-          <span>查看总结</span>
-        </RouterLink>
+          <span>{{ historyLoading ? '加载中' : '查看历史总结' }}</span>
+        </button>
       </div>
     </section>
 
     <section class="scenario-grid" aria-label="训练场景">
       <button
-        v-for="scenario in chatStore.scenarios"
+        v-for="scenario in homeScenarios"
         :key="scenario.id"
         class="scenario-card"
         :class="{ selected: scenario.id === chatStore.currentScenarioId }"
         type="button"
-        @click="chatStore.selectScenario(scenario.id)"
+        @click="selectScenario(scenario.id)"
       >
         <span class="scenario-icon">
           <component :is="iconMap[scenario.id]" :size="24" />
@@ -46,48 +44,24 @@
         <div class="panel-title">
           <div>
             <p class="eyebrow">练习设置</p>
-            <h2>{{ chatStore.currentScenario.title }} · {{ chatStore.currentScenario.subtitle }}</h2>
+            <h2>{{ selectedScenario.title }} · {{ selectedScenario.subtitle }}</h2>
           </div>
           <Settings2 :size="22" />
         </div>
 
-        <div class="setting-list">
-          <label>
-            <span>对话目标</span>
-            <textarea v-model="customGoal" rows="3" />
-          </label>
-          <label>
-            <span>纠错节奏</span>
-            <select v-model="correctionMode">
-              <option value="balanced">自然对话中适度提示</option>
-              <option value="strict">每轮结束后详细纠错</option>
-              <option value="light">只提醒高影响错误</option>
-            </select>
-          </label>
-          <label>
-            <span>训练时长</span>
-            <div class="segmented">
-              <button
-                v-for="option in durationOptions"
-                :key="option"
-                :class="{ active: duration === option }"
-                type="button"
-                @click="duration = option"
-              >
-                {{ option }} min
-              </button>
-            </div>
-          </label>
-        </div>
+        <label>
+          <span>对话目标</span>
+          <textarea v-model="customGoal" :placeholder="selectedScenario.target" rows="4" />
+        </label>
 
         <div class="action-row">
           <button class="button" type="button" @click="startPractice">
             <Play :size="18" />
             <span>开始练习</span>
           </button>
-          <button class="button secondary" type="button" @click="chatStore.resetSession">
+          <button class="button secondary" type="button" @click="resetGoal">
             <RefreshCw :size="18" />
-            <span>重置会话</span>
+            <span>恢复默认</span>
           </button>
         </div>
       </div>
@@ -101,46 +75,49 @@
           <Gauge :size="22" />
         </div>
 
-        <div class="metric-grid">
-          <div class="metric-tile">
-            <span class="metric-label">发音</span>
-            <strong class="metric-value">{{ chatStore.scores.pronunciation }}</strong>
-          </div>
-          <div class="metric-tile">
-            <span class="metric-label">流利度</span>
-            <strong class="metric-value">{{ chatStore.scores.fluency }}</strong>
-          </div>
-          <div class="metric-tile">
-            <span class="metric-label">语法</span>
-            <strong class="metric-value">{{ chatStore.scores.grammar }}</strong>
-          </div>
-          <div class="metric-tile">
-            <span class="metric-label">互动</span>
-            <strong class="metric-value">{{ chatStore.scores.interaction }}</strong>
-          </div>
+        <div class="ability-list">
+          <article v-for="item in abilityItems" :key="item.key">
+            <span>{{ item.label }}</span>
+            <p>{{ item.description }}</p>
+          </article>
         </div>
+      </div>
+  </section>
 
-        <div class="focus-list">
-          <article>
-            <span>语音端到端</span>
-            <p>录音直接转换为 16k PCM，通过 WebSocket 流式发送到后端。</p>
-          </article>
-          <article>
-            <span>双轨反馈</span>
-            <p>主轨保持自然对话，副轨异步接收语法和表达建议。</p>
-          </article>
-          <article>
-            <span>历史上下文</span>
-            <p>会话 ID 会传入后端，用于关联 Redis 中的对话记忆。</p>
-          </article>
+    <section v-if="showHistory" class="panel history-panel">
+      <div class="panel-title compact">
+        <div>
+          <p class="eyebrow">历史总结</p>
+          <h2>最近 {{ chatStore.historySessions.length }} 次练习</h2>
         </div>
+        <ClipboardList :size="22" />
+      </div>
+
+      <div v-if="historyError" class="history-empty">{{ historyError }}</div>
+      <div v-else-if="chatStore.historySessions.length === 0" class="history-empty">
+        暂无历史总结。完成一次练习后会在这里展示记录。
+      </div>
+      <div v-else class="history-list">
+        <button
+          v-for="session in chatStore.historySessions"
+          :key="session.session_id"
+          class="history-item"
+          type="button"
+          @click="openHistorySummary(session.session_id)"
+        >
+          <span>
+            <strong>{{ scenarioName(session.scenario) }}</strong>
+            <small>{{ formatDate(session.created_at) }}</small>
+          </span>
+          <span class="history-status">{{ session.status || 'completed' }}</span>
+        </button>
       </div>
     </section>
   </div>
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   BriefcaseBusiness,
@@ -157,11 +134,46 @@ import { useChatStore } from '@/stores/chatStore'
 
 const router = useRouter()
 const chatStore = useChatStore()
+const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
 
-const durationOptions = [5, 10, 15]
-const duration = ref(10)
-const correctionMode = ref('balanced')
-const customGoal = ref(chatStore.currentScenario.target)
+const homeScenarios = [
+  {
+    id: 'interview',
+    title: '面试',
+    subtitle: 'Behavioral interview',
+    level: 'B1-B2',
+    target: '自我介绍、经历复盘、追问应答',
+    prompt:
+      'You are an interviewer for a product operations role. Ask concise follow-up questions and keep the conversation realistic.'
+  },
+  {
+    id: 'restaurant',
+    title: '点餐',
+    subtitle: 'Restaurant ordering',
+    level: 'A2-B1',
+    target: '偏好表达、礼貌请求、确认订单',
+    prompt:
+      'You are a restaurant server. Help the learner order food, ask preference questions, and correct unclear expressions gently.'
+  },
+  {
+    id: 'meeting',
+    title: '会议',
+    subtitle: 'Business meeting',
+    level: 'B1-C1',
+    target: '观点陈述、异议回应、行动项确认',
+    prompt:
+      'You are a meeting host. Discuss project progress, blockers, next steps, and invite the learner to speak up naturally.'
+  },
+  {
+    id: 'travel',
+    title: '出行',
+    subtitle: 'Airport and hotel',
+    level: 'A2-B2',
+    target: '问路、入住、问题协商',
+    prompt:
+      'You are a helpful airport and hotel staff member. Create practical travel situations and keep the exchange short.'
+  }
+]
 
 const iconMap = {
   interview: BriefcaseBusiness,
@@ -170,24 +182,114 @@ const iconMap = {
   travel: MapPinned
 }
 
+const selectedScenario = computed(
+  () => homeScenarios.find((item) => item.id === chatStore.currentScenarioId) ?? homeScenarios[0]
+)
+
+const customGoal = ref(selectedScenario.value.target)
+const showHistory = ref(false)
+const historyLoading = ref(false)
+const historyError = ref('')
+
+const abilityItems = computed(() => [
+  {
+    key: 'pronunciation',
+    label: '发音准确',
+    description: '发音标准度和清晰度'
+  },
+  {
+    key: 'fluency',
+    label: '流利程度',
+    description: '语速、停顿和表达连贯性'
+  },
+  {
+    key: 'grammar',
+    label: '语法表达',
+    description: '句式结构和语法准确性'
+  },
+  {
+    key: 'vocabulary',
+    label: '词汇表达',
+    description: '采用高级词汇或亮点词汇'
+  }
+])
+
 watch(
   () => chatStore.currentScenarioId,
   () => {
-    customGoal.value = chatStore.currentScenario.target
+    customGoal.value = selectedScenario.value.target
   }
 )
 
-const startPractice = () => {
-  chatStore.resetSession()
-  chatStore.addMessage('system', `训练目标：${customGoal.value}；纠错节奏：${correctionMode.value}`)
+const selectScenario = (scenarioId) => {
+  chatStore.selectScenario(scenarioId)
+}
+
+const resetGoal = () => {
+  customGoal.value = selectedScenario.value.target
+}
+
+const startPractice = async () => {
+  const response = await fetch(`${apiBaseUrl}/api/sessions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      scenario: selectedScenario.value.id,
+      user_id: chatStore.currentUserId
+    })
+  })
+  const session = await response.json()
+  const goal = customGoal.value.trim() || selectedScenario.value.target
+  const prompt = `${selectedScenario.value.prompt}\nTraining goal: ${goal}`
+
+  chatStore.resetSession(session.session_id)
+  chatStore.setPracticePrompt(prompt)
+  chatStore.addMessage('system', prompt)
   router.push('/practice')
+}
+
+const loadHistorySessions = async () => {
+  showHistory.value = true
+  historyLoading.value = true
+  historyError.value = ''
+  const response = await fetch(`${apiBaseUrl}/api/sessions?limit=10&user_id=${chatStore.currentUserId}`)
+  if (response.ok) {
+    chatStore.setHistorySessions(await response.json())
+  } else {
+    historyError.value = '历史总结加载失败，请稍后重试。'
+  }
+  historyLoading.value = false
+}
+
+const openHistorySummary = async (sessionId) => {
+  const response = await fetch(`${apiBaseUrl}/api/sessions/${sessionId}/summary?user_id=${chatStore.currentUserId}`)
+  if (!response.ok) return
+  const payload = await response.json()
+  chatStore.setLatestSummary(payload.summary)
+  router.push('/summary')
+}
+
+const scenarioName = (scenarioId) => {
+  return homeScenarios.find((item) => item.id === scenarioId)?.title ?? scenarioId ?? '练习'
+}
+
+const formatDate = (value) => {
+  if (!value) return '未知时间'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(date)
 }
 </script>
 
 <style scoped>
 .home-view {
   display: grid;
-  gap: 22px;
+  gap: 18px;
 }
 
 .intro-row {
@@ -222,9 +324,9 @@ const startPractice = () => {
   position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  min-height: 154px;
+  min-height: 140px;
   gap: 13px;
-  padding: 18px;
+  padding: 16px;
   text-align: left;
   color: var(--text);
   background: #ffffff;
@@ -285,13 +387,13 @@ const startPractice = () => {
 
 .workspace-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(380px, 0.95fr);
+  grid-template-columns: minmax(0, 0.95fr) minmax(380px, 1.05fr);
   gap: 18px;
 }
 
 .setup-panel,
 .insight-panel {
-  padding: 20px;
+  padding: 18px;
 }
 
 .panel-title {
@@ -299,16 +401,16 @@ const startPractice = () => {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 
 .panel-title h2 {
   margin: 0;
-  font-size: 1.2rem;
+  font-size: 1.15rem;
 }
 
 .panel-title.compact {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .eyebrow {
@@ -316,11 +418,6 @@ const startPractice = () => {
   color: var(--accent);
   font-size: 0.76rem;
   font-weight: 850;
-}
-
-.setting-list {
-  display: grid;
-  gap: 15px;
 }
 
 label {
@@ -334,79 +431,107 @@ label span {
   font-weight: 850;
 }
 
-textarea,
-select {
+textarea {
   width: 100%;
+  min-height: 104px;
+  resize: vertical;
+  padding: 12px;
   color: var(--text);
+  line-height: 1.6;
   background: var(--surface-soft);
   border: 1px solid var(--line);
   border-radius: 8px;
   outline: 0;
 }
 
-textarea {
-  min-height: 88px;
-  resize: vertical;
-  padding: 12px;
-  line-height: 1.6;
-}
-
-select {
-  height: 44px;
-  padding: 0 12px;
-}
-
-.segmented {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.segmented button {
-  height: 40px;
-  color: var(--muted);
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  cursor: pointer;
-  font-weight: 800;
-}
-
-.segmented button.active {
-  color: #ffffff;
-  background: var(--primary);
-  border-color: var(--primary);
-}
-
 .action-row {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  margin-top: 18px;
+  margin-top: 16px;
 }
 
-.focus-list {
+.ability-list {
   display: grid;
-  gap: 10px;
-  margin-top: 15px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
-.focus-list article {
-  padding: 13px;
+.ability-list article {
+  display: grid;
+  gap: 7px;
+  min-height: 118px;
+  padding: 14px;
   background: var(--surface-soft);
   border: 1px solid var(--line);
   border-radius: 8px;
 }
 
-.focus-list span {
-  display: block;
+.ability-list span {
+  color: var(--muted);
+  font-size: 0.84rem;
   font-weight: 850;
 }
 
-.focus-list p {
-  margin: 6px 0 0;
+.ability-list strong {
+  font-size: 1.9rem;
+}
+
+.ability-list p {
+  margin: 0;
   color: var(--muted);
-  line-height: 1.55;
+  line-height: 1.45;
+}
+
+.history-panel {
+  padding: 18px;
+}
+
+.history-list {
+  display: grid;
+  gap: 10px;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 14px;
+  color: var(--text);
+  text-align: left;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.history-item:hover {
+  border-color: var(--primary);
+}
+
+.history-item strong,
+.history-item small {
+  display: block;
+}
+
+.history-item small {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.history-status {
+  color: var(--green);
+  font-size: 0.8rem;
+  font-weight: 850;
+}
+
+.history-empty {
+  padding: 16px;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 
 @media (max-width: 1120px) {
@@ -420,7 +545,8 @@ select {
 @media (max-width: 760px) {
   .scenario-grid,
   .workspace-row,
-  .intro-row {
+  .intro-row,
+  .ability-list {
     grid-template-columns: 1fr;
   }
 

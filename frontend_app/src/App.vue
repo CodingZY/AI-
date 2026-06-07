@@ -14,10 +14,6 @@
           <LayoutGrid :size="17" />
           <span>场景</span>
         </RouterLink>
-        <RouterLink to="/practice" class="nav-link">
-          <Mic :size="17" />
-          <span>练习</span>
-        </RouterLink>
         <RouterLink to="/summary" class="nav-link">
           <ChartNoAxesColumnIncreasing :size="17" />
           <span>总结</span>
@@ -32,5 +28,5 @@
 </template>
 
 <script setup>
-import { ChartNoAxesColumnIncreasing, LayoutGrid, Mic } from 'lucide-vue-next'
+import { ChartNoAxesColumnIncreasing, LayoutGrid } from 'lucide-vue-next'
 </script>

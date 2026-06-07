@@ -8,16 +8,16 @@
         </p>
       </div>
 
-      <RouterLink class="button" to="/practice">
+      <RouterLink class="button" to="/">
         <Mic :size="18" />
-        <span>继续练习</span>
+        <span>开始新练习</span>
       </RouterLink>
     </section>
 
     <section class="score-band panel">
       <div class="overall-score">
         <span>综合评分</span>
-        <strong>{{ chatStore.overallScore }}</strong>
+        <strong>{{ overallScore }}</strong>
       </div>
       <div class="metric-grid">
         <div v-for="metric in scoreMetrics" :key="metric.key" class="metric-tile">
@@ -56,27 +56,25 @@
         <div class="recap-list">
           <div>
             <span>训练场景</span>
-            <strong>{{ chatStore.currentScenario.title }}</strong>
+            <strong>{{ scenarioTitle }}</strong>
           </div>
           <div>
             <span>对话轮次</span>
-            <strong>{{ visibleMessages.length }}</strong>
+            <strong>{{ dialogueTurns }}</strong>
           </div>
           <div>
             <span>练习时长</span>
-            <strong>{{ chatStore.sessionMinutes }} min</strong>
+            <strong>{{ practiceMinutes }} min</strong>
           </div>
           <div>
             <span>纠错数量</span>
-            <strong>{{ chatStore.corrections.length }}</strong>
+            <strong>{{ correctionCount }}</strong>
           </div>
         </div>
 
         <div class="advice-box">
           <strong>下一步建议</strong>
-          <p>
-            先复练出现纠错的句子，再用同一场景完成一轮更快语速的对话。回答时优先保证完整句，再追求自然连接词。
-          </p>
+          <p>{{ nextAdvice }}</p>
         </div>
       </div>
     </section>
@@ -87,10 +85,10 @@
           <h2>重点纠错</h2>
           <BadgeAlert :size="22" />
         </div>
-        <div v-if="chatStore.corrections.length === 0" class="placeholder">
+        <div v-if="correctionItems.length === 0" class="placeholder">
           暂无纠错记录。完成一次语音对话后，这里会展示原句、建议表达和原因。
         </div>
-        <article v-for="item in chatStore.corrections.slice(0, 5)" :key="item.id" class="summary-item">
+        <article v-for="item in correctionItems" :key="item.id" class="summary-item">
           <strong>{{ item.original_text || '未提供原句' }}</strong>
           <span>{{ item.suggestion || item.feedback }}</span>
         </article>
@@ -101,7 +99,7 @@
           <h2>发音关注</h2>
           <Volume2 :size="22" />
         </div>
-        <article v-for="note in chatStore.pronunciationNotes" :key="note.label" class="summary-item">
+        <article v-for="note in pronunciationItems" :key="note.label" class="summary-item">
           <strong>{{ note.label }}</strong>
           <span>{{ note.value }}</span>
         </article>
@@ -123,14 +121,69 @@ import { useChatStore } from '@/stores/chatStore'
 
 const chatStore = useChatStore()
 
+const summary = computed(() => chatStore.latestSummary ?? {})
+const summaryScores = computed(() => summary.value.scores ?? {})
+
 const scoreMetrics = computed(() => [
-  { key: 'pronunciation', label: '发音', value: chatStore.scores.pronunciation, angle: 0 },
-  { key: 'fluency', label: '流利度', value: chatStore.scores.fluency, angle: 90 },
-  { key: 'grammar', label: '语法', value: chatStore.scores.grammar, angle: 180 },
-  { key: 'interaction', label: '互动', value: chatStore.scores.interaction, angle: 270 }
+  { key: 'pronunciation', label: '发音', value: scoreValue('pronunciation'), angle: 0 },
+  { key: 'fluency', label: '流利度', value: scoreValue('fluency'), angle: 90 },
+  { key: 'grammar', label: '语法', value: scoreValue('grammar'), angle: 180 },
+  { key: 'vocabulary', label: '词汇', value: scoreValue('vocabulary'), angle: 270 }
 ])
 
-const visibleMessages = computed(() => chatStore.messages.filter((item) => item.role !== 'system'))
+const scoreValue = (key) => Number(summaryScores.value[key] ?? chatStore.scores[key] ?? 0)
+
+const overallScore = computed(() => {
+  const values = scoreMetrics.value.map((item) => item.value)
+  return Math.round(values.reduce((sum, value) => sum + value, 0) / values.length)
+})
+
+const dialogueOverview = computed(() => summary.value.dialogue_overview ?? {})
+const correctionOverview = computed(() => summary.value.correction_overview ?? {})
+
+const scenarioTitle = computed(() => {
+  const scenario = dialogueOverview.value.scenario
+  return chatStore.scenarios.find((item) => item.id === scenario)?.title ?? chatStore.currentScenario.title
+})
+
+const dialogueTurns = computed(() => {
+  return dialogueOverview.value.turn_count ?? chatStore.messages.filter((item) => item.role !== 'system').length
+})
+
+const practiceMinutes = computed(() => dialogueOverview.value.duration_minutes ?? chatStore.sessionMinutes)
+
+const correctionCount = computed(() => {
+  return correctionOverview.value.total_count ?? chatStore.corrections.length
+})
+
+const nextAdvice = computed(() => {
+  const plan = summary.value.practice_plan
+  if (Array.isArray(plan) && plan.length > 0) return plan[0]
+  if (typeof plan === 'string' && plan) return plan
+  return summary.value.summary_text || '先复练出现纠错的句子，再用同一场景完成一轮更快语速的对话。'
+})
+
+const correctionItems = computed(() => {
+  if (chatStore.corrections.length > 0) return chatStore.corrections.slice(0, 5)
+  const items = correctionOverview.value.items ?? correctionOverview.value.examples ?? []
+  if (!Array.isArray(items)) return []
+  return items.slice(0, 5).map((item, index) => ({
+    id: `summary-correction-${index}`,
+    original_text: item.original_text ?? item.original ?? '',
+    suggestion: item.corrected_text ?? item.suggestion ?? '',
+    feedback: item.feedback ?? item.reason ?? ''
+  }))
+})
+
+const pronunciationItems = computed(() => {
+  if (chatStore.pronunciationNotes.length > 0) return chatStore.pronunciationNotes
+  const improvements = summary.value.improvements
+  if (!Array.isArray(improvements)) return []
+  return improvements.slice(0, 3).map((item, index) => ({
+    label: `关注点 ${index + 1}`,
+    value: item
+  }))
+})
 
 const radarPolygon = computed(() => {
   const center = 50
